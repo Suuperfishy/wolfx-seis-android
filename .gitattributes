@@ -1,0 +1,5 @@
+* text=auto eol=lf
+*.java text diff=java
+*.js text diff=javascript
+*.css text diff=css
+*.html text diff=html

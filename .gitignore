@@ -1,0 +1,37 @@
+# Gradle and Android build output
+.gradle/
+**/build/
+.externalNativeBuild/
+.cxx/
+local.properties
+
+# Local toolchains and IDE files
+.build-tools/
+.idea/
+*.iml
+.vscode/
+
+# Local APKs and generated artifacts
+*.apk
+*.aab
+*.apks
+*.log
+
+# Device captures, diagnostics, API recordings and temporary replay files
+*-diagnostics*.json
+*-diagnostics*.csv
+*diagnostics*.jsonl
+seis-api-*.jsonl
+replay-*.csv
+*device-screen*.png
+display*.png
+
+# Environment and signing material
+.env
+.env.*
+*.keystore
+*.jks
+
+# OS files
+.DS_Store
+Thumbs.db

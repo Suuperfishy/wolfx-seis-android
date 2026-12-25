@@ -1,0 +1,7 @@
+<resources>
+    <string name="app_name">Wolfx SeisJS</string>
+    <string name="notification_channel_name">地面振动测量</string>
+    <string name="notification_title">Wolfx SeisJS 正在运行</string>
+    <string name="notification_text">传感器采集服务已保持运行</string>
+    <string name="notification_stop">停止采集</string>
+</resources>

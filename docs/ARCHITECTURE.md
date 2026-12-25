@@ -1,0 +1,46 @@
+# 架构说明
+
+## 状态流
+
+```text
+SensorForegroundService
+  ├─ SensorEventListener
+  │    ├─ TYPE_ACCELEROMETER
+  │    └─ TYPE_ROTATION_VECTOR
+  ├─ gravity estimation
+  ├─ browser-compatible quantization
+  ├─ SeisComputationEngine
+  ├─ LocationManager
+  ├─ NativeWebSocketClient
+  └─ DiagnosticRecorder
+          ↓
+MainActivity
+  └─ reads immutable state snapshots
+```
+
+## 前台服务
+
+服务使用 Android 前台服务和部分唤醒锁，持续运行传感器采集与 WebSocket 上报。用户点击“开始测量”时会创建新的测量会话，清空上一会话的计算窗口、诊断缓存和滚动最大值。开机恢复路径保持服务恢复能力。
+
+发布循环每秒执行一次。传感器超过 3 秒没有新样本时，服务暂停发送旧指标，避免服务器收到过期数据。
+
+## 计算链路
+
+1. 读取原始加速度计。
+2. 使用按事件间隔计算的指数低通估计重力。
+3. 计算线性加速度并按网页传感器输出精度量化到 `0.1 m/s²`。
+4. 根据事件时间戳估计采样率。
+5. 使用网页兼容的两级高通和两级低通滤波器。
+6. 以梯形积分计算速度和位移。
+7. 计算最近一秒窗口内的 PGA、PGV、PGD。
+8. 使用频域加权计算 JMA 计测震度。
+9. 在水平参考系有效时计算 LPGM 和 Sva30。
+10. 生成与网页协议一致的 JSON。
+
+## 连续性
+
+采样时间倒退、时间断档、采样率切换和姿态参考系持续变化会触发物理连续性重置。JMA 失去有效窗口时使用 `-3` 作为内部无效值；正式 SeisJS 上报字段保持网页要求的字段格式。
+
+## 坐标与隐私
+
+水平参考系使用重力方向建立。设备校准界面显示水平状态和指北偏差。私密测站上报 `latitude=0`、`longitude=0`，公开测站使用用户选择的定位来源。
