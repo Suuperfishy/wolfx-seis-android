@@ -28,6 +28,7 @@ import android.util.Log;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.io.File;
 import java.text.SimpleDateFormat;
 import java.util.Date;
 import java.util.ArrayList;
@@ -40,9 +41,15 @@ import java.util.concurrent.Executors;
 public final class SensorForegroundService extends Service implements SensorEventListener {
     private static final String TAG = "WolfxSeisService";
     public static final String ACTION_STOP = "jp.wolfx.seisjs.action.STOP";
-    public static final String ACTION_REFRESH_LOCATION = "jp.wolfx.seisjs.action.REFRESH_LOCATION";
     public static final String ACTION_EXPORT_DIAGNOSTICS = "jp.wolfx.seisjs.action.EXPORT_DIAGNOSTICS";
     public static final String ACTION_START_MEASUREMENT = "jp.wolfx.seisjs.action.START_MEASUREMENT";
+    public static final String ACTION_START_OFFLINE = "jp.wolfx.seisjs.action.START_OFFLINE";
+    public static final String ACTION_START_CALIBRATION = "jp.wolfx.seisjs.action.START_CALIBRATION";
+    public static final String ACTION_STOP_CALIBRATION = "jp.wolfx.seisjs.action.STOP_CALIBRATION";
+    public static final String ACTION_STOP_OFFLINE = "jp.wolfx.seisjs.action.STOP_OFFLINE";
+    public static final String ACTION_RESUME_MEASUREMENT = "jp.wolfx.seisjs.action.RESUME_MEASUREMENT";
+    public static final String ACTION_RESUME_OFFLINE = "jp.wolfx.seisjs.action.RESUME_OFFLINE";
+    public static final String ACTION_REFRESH_LOCATION_ONLY = "jp.wolfx.seisjs.action.REFRESH_LOCATION_ONLY";
     public static final int VERSION = 33;
 
     private static final int NOTIFICATION_ID = 1201;
@@ -90,6 +97,11 @@ public final class SensorForegroundService extends Service implements SensorEven
     private volatile boolean foreground;
     private volatile boolean sensorsRegistered;
     private volatile boolean locationListening;
+    private volatile boolean offlineMeasurement;
+    private volatile boolean measurementActive;
+    private volatile boolean calibrationOnly;
+    private boolean offlineResultSaved;
+    private long measurementStartedAtMillis;
     private volatile LocationState locationState = LocationState.unavailable(true, "", 0L);
     private volatile MetricsState metricsState = MetricsState.empty(0L);
     private final DiagnosticRecorder diagnosticRecorder = new DiagnosticRecorder();
@@ -144,7 +156,7 @@ public final class SensorForegroundService extends Service implements SensorEven
         }
         synchronized (service.snapshotLock) {
             return new SensorSnapshot(
-                    service.lastSampleAtMillis * 1_000_000L,
+                    service.accelerometerTimestampNanos,
                     service.linearX,
                     service.linearY,
                     service.linearZ,
@@ -179,6 +191,50 @@ public final class SensorForegroundService extends Service implements SensorEven
                 .apply();
         context.stopService(new Intent(context, SensorForegroundService.class)
                 .setAction(ACTION_STOP));
+    }
+
+    public static void startOfflineMeasurement(Context context) {
+        context.getSharedPreferences(MainActivity.PREFERENCES, MODE_PRIVATE)
+                .edit()
+                .putBoolean(MainActivity.PREF_SERVICE_STARTED, false)
+                .apply();
+        Intent intent = new Intent(context, SensorForegroundService.class)
+                .setAction(ACTION_START_OFFLINE);
+        if (Build.VERSION.SDK_INT >= 26) {
+            context.startForegroundService(intent);
+        } else {
+            context.startService(intent);
+        }
+    }
+
+    public static void stopOfflineMeasurement(Context context) {
+        context.startService(new Intent(context, SensorForegroundService.class)
+                .setAction(ACTION_STOP_OFFLINE));
+    }
+
+    public static void startCalibration(Context context) {
+        Intent intent = new Intent(context, SensorForegroundService.class)
+                .setAction(ACTION_START_CALIBRATION);
+        if (Build.VERSION.SDK_INT >= 26) {
+            context.startForegroundService(intent);
+        } else {
+            context.startService(intent);
+        }
+    }
+
+    public static void stopCalibration(Context context) {
+        context.startService(new Intent(context, SensorForegroundService.class)
+                .setAction(ACTION_STOP_CALIBRATION));
+    }
+
+    public static void refreshLocation(Context context) {
+        Intent intent = new Intent(context, SensorForegroundService.class)
+                .setAction(ACTION_REFRESH_LOCATION_ONLY);
+        if (Build.VERSION.SDK_INT >= 26) {
+            context.startForegroundService(intent);
+        } else {
+            context.startService(intent);
+        }
     }
 
     public static boolean importUuid(Context context, String uuid) {
@@ -238,10 +294,10 @@ public final class SensorForegroundService extends Service implements SensorEven
         }
     }
 
-    public static void setAutoRestore(Context context, boolean enabled) {
+    public static void setAutoStartOnOpen(Context context, boolean enabled) {
         context.getSharedPreferences(MainActivity.PREFERENCES, MODE_PRIVATE)
                 .edit()
-                .putBoolean(MainActivity.PREF_AUTO_RESTORE, enabled)
+                .putBoolean(MainActivity.PREF_AUTO_START_ON_OPEN, enabled)
                 .apply();
     }
 
@@ -281,26 +337,6 @@ public final class SensorForegroundService extends Service implements SensorEven
         }
     }
 
-    public static boolean sendTestUpload() {
-        SensorForegroundService service = current;
-        if (service == null || service.websocketClient == null || !service.websocketClient.isOpen()
-                || service.sampleCount == 0L) {
-            return false;
-        }
-        try {
-            return service.websocketClient.send(
-                    service.buildPayload(System.currentTimeMillis()).toString());
-        } catch (Exception exception) {
-            service.lastError = "test-upload-" + exception.getClass().getSimpleName();
-            service.updateStateTime();
-            return false;
-        }
-    }
-
-    public static JmaTestResult runJmaSelfTest(Context context) {
-        return new SeisComputationEngine().runJmaSelfTest();
-    }
-
     public static StationSettings getStationSettings(Context context) {
         StationIdentityManager identity = new StationIdentityManager(context);
         android.content.SharedPreferences preferences = context.getSharedPreferences(
@@ -311,7 +347,7 @@ public final class SensorForegroundService extends Service implements SensorEven
                 preferences.getBoolean(MainActivity.PREF_HAS_MANUAL_LOCATION, false),
                 Double.longBitsToDouble(preferences.getLong(MainActivity.PREF_MANUAL_LATITUDE, 0L)),
                 Double.longBitsToDouble(preferences.getLong(MainActivity.PREF_MANUAL_LONGITUDE, 0L)),
-                preferences.getBoolean(MainActivity.PREF_AUTO_RESTORE, true),
+                preferences.getBoolean(MainActivity.PREF_AUTO_START_ON_OPEN, true),
                 identity.getUuid(),
                 serviceRegion(current),
                 VERSION);
@@ -353,9 +389,10 @@ public final class SensorForegroundService extends Service implements SensorEven
 
     private ServiceState serviceState() {
         return new ServiceState(
-                true,
+                measurementActive,
                 foreground,
                 sensorsRegistered,
+                measurementActive && offlineMeasurement,
                 locationListening,
                 sampleCount,
                 computationEngine == null ? 0.0 : computationEngine.getSampleRateHz(),
@@ -446,27 +483,81 @@ public final class SensorForegroundService extends Service implements SensorEven
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
-        if (intent != null && ACTION_EXPORT_DIAGNOSTICS.equals(intent.getAction())) {
+        String action = intent == null ? null : intent.getAction();
+        if (ACTION_EXPORT_DIAGNOSTICS.equals(action)) {
             exportDiagnosticsToPrivateFile(intent.getStringExtra("format"));
             return START_STICKY;
         }
-        if (intent != null && ACTION_START_MEASUREMENT.equals(intent.getAction())) {
-            resetMeasurementSession();
-        }
-        if (intent != null && ACTION_STOP.equals(intent.getAction())) {
+        if (ACTION_STOP.equals(action)) {
             getSharedPreferences(MainActivity.PREFERENCES, MODE_PRIVATE)
                     .edit()
                     .putBoolean(MainActivity.PREF_SERVICE_STARTED, false)
                     .apply();
+            if (offlineMeasurement) {
+                finishOfflineMeasurement();
+            }
             stopSelf();
             return START_NOT_STICKY;
+        }
+        if (ACTION_STOP_OFFLINE.equals(action)) {
+            finishOfflineMeasurement();
+            stopSelf();
+            return START_NOT_STICKY;
+        }
+        if (ACTION_STOP_CALIBRATION.equals(action)) {
+            if (!measurementActive) {
+                calibrationOnly = false;
+                if (sensorManager != null) {
+                    sensorManager.unregisterListener(this);
+                }
+                sensorsRegistered = false;
+                stopSelf();
+            }
+            return measurementActive ? START_STICKY : START_NOT_STICKY;
+        }
+
+        boolean startCalibration = ACTION_START_CALIBRATION.equals(action);
+        if (startCalibration && !measurementActive) {
+            calibrationOnly = true;
+        }
+
+        boolean locationOnly = ACTION_REFRESH_LOCATION_ONLY.equals(action);
+        boolean startOffline = ACTION_START_OFFLINE.equals(action);
+        boolean startOnline = ACTION_START_MEASUREMENT.equals(action);
+        boolean resumeMeasurement = ACTION_RESUME_MEASUREMENT.equals(action)
+                || (action == null && getSharedPreferences(MainActivity.PREFERENCES, MODE_PRIVATE)
+                .getBoolean(MainActivity.PREF_SERVICE_STARTED, false));
+        boolean resumeOffline = ACTION_RESUME_OFFLINE.equals(action);
+        if (startOffline || startOnline) {
+            resetMeasurementSession();
+            offlineMeasurement = startOffline;
+            measurementActive = true;
+            offlineResultSaved = false;
+            measurementStartedAtMillis = System.currentTimeMillis();
+        } else if (resumeMeasurement) {
+            measurementActive = true;
+            offlineMeasurement = false;
+        } else if (resumeOffline) {
+            measurementActive = true;
+            offlineMeasurement = true;
+            offlineResultSaved = false;
+            if (measurementStartedAtMillis <= 0L) {
+                measurementStartedAtMillis = System.currentTimeMillis();
+            }
+        } else if (locationOnly && !measurementActive) {
+            measurementActive = false;
+            offlineMeasurement = false;
         }
 
         try {
             startInForeground();
-            registerSensors();
-            registerLocation();
-            if (intent == null || !ACTION_REFRESH_LOCATION.equals(intent.getAction())) {
+            if (startOffline || startOnline || resumeMeasurement || resumeOffline || startCalibration) {
+                registerSensors();
+            }
+            if (!startCalibration) {
+                registerLocation();
+            }
+            if (startOnline || resumeMeasurement) {
                 websocketClient.connect();
                 startPublisher();
             }
@@ -474,7 +565,7 @@ public final class SensorForegroundService extends Service implements SensorEven
             lastError = exception.getClass().getSimpleName();
             stopSelf();
         }
-        return START_STICKY;
+        return measurementActive ? START_STICKY : START_NOT_STICKY;
     }
 
     private void resetMeasurementSession() {
@@ -498,6 +589,45 @@ public final class SensorForegroundService extends Service implements SensorEven
         }
         updateStateTime();
         Log.i(TAG, "new measurement session started");
+    }
+
+    private void finishOfflineMeasurement() {
+        if (!offlineMeasurement || offlineResultSaved) {
+            measurementActive = false;
+            return;
+        }
+        try {
+            SeisMetrics metrics = computationEngine.getCurrent();
+            SeisMetrics maximum = computationEngine.getMaximum();
+            JSONObject root = new JSONObject();
+            root.put("format", "wolfx-seis-offline-measurement-v1");
+            root.put("mode", "offline");
+            root.put("startedAt", isoTimestamp(measurementStartedAtMillis));
+            root.put("endedAt", isoTimestamp(System.currentTimeMillis()));
+            root.put("sampleCount", sampleCount);
+            root.put("sampleRateHz", computationEngine.getSampleRateHz());
+            String uuid = identityManager == null ? "" : identityManager.getUuid();
+            int separator = uuid.lastIndexOf('-');
+            root.put("uuidTail", separator >= 0 ? uuid.substring(separator + 1) : uuid);
+            JSONObject metricObject = new JSONObject();
+            putMetrics(metricObject, metrics, maximum);
+            root.put("metrics", metricObject);
+            root.put("location", new JSONObject(locationJson()));
+            root.put("diagnostics", new JSONObject(diagnosticRecorder.toJson()));
+            File output = OfflineMeasurementStore.save(
+                    this, root.toString(2), measurementStartedAtMillis);
+            offlineResultSaved = true;
+            lastError = "离线文件已保存：" + output.getName();
+            Log.i(TAG, "offline measurement saved path=" + output
+                    + " samples=" + sampleCount + " bytes=" + output.length());
+        } catch (Exception exception) {
+            lastError = "offline-save-" + exception.getClass().getSimpleName();
+            Log.e(TAG, "offline measurement save failed", exception);
+        } finally {
+            measurementActive = false;
+            offlineMeasurement = false;
+            updateStateTime();
+        }
     }
 
     private void checkDiagnosticExportRequest() {
@@ -530,11 +660,11 @@ public final class SensorForegroundService extends Service implements SensorEven
     private void startInForeground() {
         Notification notification = buildNotification();
         if (Build.VERSION.SDK_INT >= 29) {
-            startForeground(
-                    NOTIFICATION_ID,
-                    notification,
-                    android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
-                            | android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
+            int foregroundTypes = android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE;
+            if (hasLocationPermission()) {
+                foregroundTypes |= android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION;
+            }
+            startForeground(NOTIFICATION_ID, notification, foregroundTypes);
         } else {
             startForeground(NOTIFICATION_ID, notification);
         }
@@ -820,7 +950,9 @@ public final class SensorForegroundService extends Service implements SensorEven
                 linearX = quantizeBrowserSensor(measuredX - gravityX);
                 linearY = quantizeBrowserSensor(measuredY - gravityY);
                 linearZ = quantizeBrowserSensor(measuredZ - gravityZ);
-                addComputationSample(event.timestamp, linearX, linearY, linearZ);
+                if (measurementActive) {
+                    addComputationSample(event.timestamp, linearX, linearY, linearZ);
+                }
             } else if (event.sensor.getType() == Sensor.TYPE_ROTATION_VECTOR) {
                 float[] rotationMatrix = new float[9];
                 float[] orientation = new float[3];
@@ -976,21 +1108,27 @@ public final class SensorForegroundService extends Service implements SensorEven
     @Override
     public void onTaskRemoved(Intent rootIntent) {
         super.onTaskRemoved(rootIntent);
-        if (getSharedPreferences(MainActivity.PREFERENCES, MODE_PRIVATE)
-                .getBoolean(MainActivity.PREF_SERVICE_STARTED, false)
-                && getSharedPreferences(MainActivity.PREFERENCES, MODE_PRIVATE)
-                .getBoolean(MainActivity.PREF_AUTO_RESTORE, true)) {
-            Intent restartIntent = new Intent(this, SensorForegroundService.class);
+        if (!measurementActive) {
+            return;
+        }
+        String action = offlineMeasurement ? ACTION_RESUME_OFFLINE : ACTION_RESUME_MEASUREMENT;
+        Intent restartIntent = new Intent(this, SensorForegroundService.class).setAction(action);
+        try {
             if (Build.VERSION.SDK_INT >= 26) {
                 startForegroundService(restartIntent);
             } else {
                 startService(restartIntent);
             }
+        } catch (RuntimeException exception) {
+            Log.e(TAG, "measurement service restart failed", exception);
         }
     }
 
     @Override
     public void onDestroy() {
+        if (offlineMeasurement && !offlineResultSaved) {
+            finishOfflineMeasurement();
+        }
         if (publishRunnable != null && handler != null) {
             handler.removeCallbacks(publishRunnable);
         }

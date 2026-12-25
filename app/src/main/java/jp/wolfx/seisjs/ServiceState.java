@@ -4,6 +4,7 @@ public final class ServiceState {
     public final boolean running;
     public final boolean foreground;
     public final boolean sensorsRegistered;
+    public final boolean offlineMeasurement;
     public final boolean locationListening;
     public final long sampleCount;
     public final double sampleRateHz;
@@ -15,6 +16,7 @@ public final class ServiceState {
             boolean running,
             boolean foreground,
             boolean sensorsRegistered,
+            boolean offlineMeasurement,
             boolean locationListening,
             long sampleCount,
             double sampleRateHz,
@@ -24,6 +26,7 @@ public final class ServiceState {
         this.running = running;
         this.foreground = foreground;
         this.sensorsRegistered = sensorsRegistered;
+        this.offlineMeasurement = offlineMeasurement;
         this.locationListening = locationListening;
         this.sampleCount = sampleCount;
         this.sampleRateHz = sampleRateHz;
@@ -33,6 +36,6 @@ public final class ServiceState {
     }
 
     public static ServiceState stopped(long now) {
-        return new ServiceState(false, false, false, false, 0L, 0.0, 0L, now, "");
+        return new ServiceState(false, false, false, false, false, 0L, 0.0, 0L, now, "");
     }
 }

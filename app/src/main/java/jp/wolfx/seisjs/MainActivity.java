@@ -19,7 +19,6 @@ import android.text.InputType;
 import android.view.View;
 import android.widget.Button;
 import android.widget.EditText;
-import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.Switch;
@@ -34,7 +33,6 @@ import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
 import java.util.Date;
 import java.util.Locale;
-import java.util.TimeZone;
 
 public final class MainActivity extends Activity {
     public static final String PREFERENCES = "wolfx_seis_preferences";
@@ -44,11 +42,13 @@ public final class MainActivity extends Activity {
     public static final String PREF_HAS_MANUAL_LOCATION = "has_manual_location";
     public static final String PREF_MANUAL_LATITUDE = "manual_latitude";
     public static final String PREF_MANUAL_LONGITUDE = "manual_longitude";
-    public static final String PREF_AUTO_RESTORE = "auto_restore";
+    public static final String PREF_AUTO_START_ON_OPEN = "auto_start_on_open";
 
     private static final int REQUEST_LOCATION = 1001;
     private static final int REQUEST_NOTIFICATIONS = 1002;
     private static final int REQUEST_EXPORT_DIAGNOSTICS = 1003;
+
+    static final String OFFLINE_FILE_PROVIDER_AUTHORITY = "jp.wolfx.seisjs.offline";
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private StationSettings stationSettings;
@@ -57,11 +57,15 @@ public final class MainActivity extends Activity {
     private TextView locationText;
     private TextView jsonPreviewText;
     private TextView stationText;
+    private TextView offlineResultText;
     private Button serviceButton;
+    private Button offlineButton;
     private Switch privateSwitch;
     private Switch automaticLocationSwitch;
-    private Switch autoRestoreSwitch;
+    private Switch autoStartSwitch;
     private boolean pendingStart;
+    private boolean pendingOfflineStart;
+    private boolean pendingLocationRefresh;
     private Runnable refreshRunnable;
     private String pendingExportContent;
     private String pendingExportMimeType;
@@ -72,8 +76,12 @@ public final class MainActivity extends Activity {
         super.onCreate(savedInstanceState);
         stationSettings = SensorForegroundService.getStationSettings(this);
         buildNativeUi();
-        requestRequiredPermissionsIfNeeded();
         startRefreshLoop();
+        if (stationSettings.autoStartOnOpen
+                && !SensorForegroundService.getServiceState().running) {
+            pendingStart = true;
+            requestRequiredPermissionsIfNeeded();
+        }
         handleDebugIntent(getIntent());
     }
 
@@ -135,7 +143,10 @@ public final class MainActivity extends Activity {
         serviceButton = new Button(this);
         serviceButton.setText("开始测量");
         serviceButton.setOnClickListener(view -> toggleMeasurement());
-        root.addView(serviceButton, params(-1, 0, 0, 0, 0, 14));
+        root.addView(serviceButton, params(-1, 0, 0, 0, 0, 6));
+
+        offlineButton = actionButton("开始离线测量", view -> toggleOfflineMeasurement());
+        root.addView(offlineButton, params(-1, 0, 0, 0, 0, 14));
 
         metricsPanel = new MetricsPanelView(this);
         root.addView(section("指标", metricsPanel));
@@ -145,11 +156,7 @@ public final class MainActivity extends Activity {
         root.addView(section("调试与上报", jsonPreviewText));
         LinearLayout debugActions = new LinearLayout(this);
         debugActions.setOrientation(LinearLayout.VERTICAL);
-        debugActions.addView(actionButton("生成 / 复制上报 JSON", view -> exportUploadJson()),
-                params(-1, 0, 0, 0, 0, 4));
-        debugActions.addView(actionButton("测试 JMA 震度计算", view -> runJmaTest()),
-                params(-1, 0, 0, 0, 0, 4));
-        debugActions.addView(actionButton("测试上报当前 JSON", view -> testUpload()),
+        debugActions.addView(actionButton("复制当前上报 JSON", view -> copyUploadJson()),
                 params(-1, 0, 0, 0, 0, 4));
         debugActions.addView(actionButton("导出诊断 JSON（原始+中间结果）",
                         view -> exportDiagnostics("json")),
@@ -162,6 +169,17 @@ public final class MainActivity extends Activity {
             toast("诊断记录已清空");
         }), params(-1, 0, 0, 0, 0, 4));
         root.addView(debugActions, params(-1, 0, 0, 0, 0, 14));
+
+        offlineResultText = text("尚无离线测量文件", 13, Color.rgb(70, 70, 70));
+        offlineResultText.setTypeface(android.graphics.Typeface.MONOSPACE);
+        root.addView(section("离线测量文件", offlineResultText));
+        LinearLayout offlineActions = new LinearLayout(this);
+        offlineActions.setOrientation(LinearLayout.VERTICAL);
+        offlineActions.addView(actionButton("复制最近离线 JSON", view -> copyLatestOfflineMeasurement()),
+                params(-1, 0, 0, 0, 0, 4));
+        offlineActions.addView(actionButton("分享最近离线 JSON", view -> shareLatestOfflineMeasurement()),
+                params(-1, 0, 0, 0, 0, 4));
+        root.addView(offlineActions, params(-1, 0, 0, 0, 0, 14));
 
         locationText = text("定位状态：等待服务", 15, Color.rgb(55, 55, 55));
         root.addView(section("定位状态", locationText));
@@ -185,16 +203,17 @@ public final class MainActivity extends Activity {
         automaticLocationSwitch.setOnCheckedChangeListener((button, checked) -> {
             SensorForegroundService.setAutomaticLocation(this, checked);
             if (checked && !hasLocationPermission()) {
+                pendingLocationRefresh = true;
                 requestLocationPermission(false);
             }
             refreshUi();
         });
         settings.addView(automaticLocationSwitch, params(-1, 0, 0, 0, 0, 8));
 
-        autoRestoreSwitch = settingSwitch("开机自动恢复测量", stationSettings.autoRestore);
-        autoRestoreSwitch.setOnCheckedChangeListener((button, checked) ->
-                SensorForegroundService.setAutoRestore(this, checked));
-        settings.addView(autoRestoreSwitch, params(-1, 0, 0, 0, 0, 8));
+        autoStartSwitch = settingSwitch("开启应用自动开始测量", stationSettings.autoStartOnOpen);
+        autoStartSwitch.setOnCheckedChangeListener((button, checked) ->
+                SensorForegroundService.setAutoStartOnOpen(this, checked));
+        settings.addView(autoStartSwitch, params(-1, 0, 0, 0, 0, 8));
 
         Button manualLocation = actionButton("手动设置纬度和经度", view -> showManualLocationDialog());
         settings.addView(manualLocation, params(-1, 0, 0, 4, 0, 4));
@@ -298,7 +317,11 @@ public final class MainActivity extends Activity {
                         + "\n当前时间：" + now
                         + "\n当前版本：v" + stationSettings.version
                         + (connection.error.isEmpty() ? "" : "\n状态信息：" + connection.error));
-        serviceButton.setText(service.running ? "停止测量" : "开始测量");
+        serviceButton.setText(service.running && !service.offlineMeasurement ? "停止测量" : "开始测量");
+        if (offlineButton != null) {
+            offlineButton.setText(service.running && service.offlineMeasurement
+                    ? "结束离线测量" : "开始离线测量");
+        }
 
         metricsPanel.setState(metrics);
         if (jsonPreviewText != null) {
@@ -315,6 +338,7 @@ public final class MainActivity extends Activity {
                         + "\n模式：" + (stationSettings.privateStation ? "私密测站" : "公开测站")
                         + "\n位置来源：" + (stationSettings.automaticLocation ? "自动定位" : "手动设置")
                         + "\n地区：" + (location.region.isEmpty() ? "未解析" : location.region));
+        updateOfflineResultText();
     }
 
     private String connectionLabel(String state) {
@@ -360,36 +384,73 @@ public final class MainActivity extends Activity {
     }
 
     private void toggleMeasurement() {
-        if (SensorForegroundService.getServiceState().running) {
+        ServiceState service = SensorForegroundService.getServiceState();
+        if (service.running && !service.offlineMeasurement) {
             SensorForegroundService.stopMeasurement(this);
             return;
         }
+        if (service.running && service.offlineMeasurement) {
+            toast("请先结束离线测量");
+            return;
+        }
         pendingStart = true;
+        pendingOfflineStart = false;
         requestRequiredPermissionsIfNeeded();
         if (hasRequiredPermissions()) {
+            startPendingMeasurement();
+        }
+    }
+
+    private void toggleOfflineMeasurement() {
+        ServiceState service = SensorForegroundService.getServiceState();
+        if (service.running && service.offlineMeasurement) {
+            SensorForegroundService.stopOfflineMeasurement(this);
+            return;
+        }
+        if (service.running) {
+            toast("请先停止在线测量");
+            return;
+        }
+        pendingOfflineStart = true;
+        pendingStart = false;
+        requestRequiredPermissionsIfNeeded();
+        if (hasRequiredPermissions()) {
+            startPendingMeasurement();
+        }
+    }
+
+    private void startPendingMeasurement() {
+        if (pendingOfflineStart) {
+            SensorForegroundService.startOfflineMeasurement(this);
+        } else if (pendingStart) {
             SensorForegroundService.startMeasurement(this);
-            pendingStart = false;
             maybeRequestBatteryExemption();
         }
+        pendingOfflineStart = false;
+        pendingStart = false;
     }
 
     private void requestRequiredPermissionsIfNeeded() {
         if (stationSettings == null) {
             stationSettings = SensorForegroundService.getStationSettings(this);
         }
-        if (stationSettings.automaticLocation && !hasLocationPermission()) {
-            requestLocationPermission(pendingStart);
+        if (pendingStart && stationSettings.automaticLocation && !hasLocationPermission()) {
+            requestLocationPermission(true);
             return;
         }
-        requestNotificationPermissionIfNeeded();
-        if (pendingStart && hasRequiredPermissions()) {
-            SensorForegroundService.startMeasurement(this);
-            pendingStart = false;
+        if (pendingStart || pendingOfflineStart) {
+            requestNotificationPermissionIfNeeded();
+        }
+        if ((pendingStart || pendingOfflineStart) && hasRequiredPermissions()) {
+            startPendingMeasurement();
         }
     }
 
     private void requestLocationPermission(boolean startAfter) {
         pendingStart = startAfter;
+        if (!startAfter) {
+            pendingOfflineStart = false;
+        }
         requestPermissions(new String[]{
                 Manifest.permission.ACCESS_FINE_LOCATION,
                 Manifest.permission.ACCESS_COARSE_LOCATION
@@ -412,7 +473,9 @@ public final class MainActivity extends Activity {
     }
 
     private boolean hasRequiredPermissions() {
-        return (!stationSettings.automaticLocation || hasLocationPermission())
+        boolean locationReady = !pendingStart || !stationSettings.automaticLocation
+                || hasLocationPermission();
+        return locationReady
                 && (Build.VERSION.SDK_INT < 33
                 || checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
                 == PackageManager.PERMISSION_GRANTED);
@@ -421,52 +484,70 @@ public final class MainActivity extends Activity {
     private void refreshLocation() {
         SensorForegroundService.setAutomaticLocation(this, true);
         if (!hasLocationPermission()) {
+            pendingLocationRefresh = true;
             requestLocationPermission(false);
             return;
         }
-        if (!SensorForegroundService.getServiceState().running) {
-            pendingStart = true;
-            SensorForegroundService.startMeasurement(this);
-        }
+        SensorForegroundService.refreshLocation(this);
+        toast("正在获取位置");
     }
 
-    private void exportUploadJson() {
+    private void copyUploadJson() {
         String json = SensorForegroundService.getCurrentUploadJson();
         jsonPreviewText.setText(json);
         ClipboardManager manager = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
         if (manager != null) {
             manager.setPrimaryClip(ClipData.newPlainText("SeisJS upload JSON", json));
+            toast("当前上报 JSON 已复制");
+        }
+    }
+
+    private void updateOfflineResultText() {
+        if (offlineResultText == null) {
+            return;
+        }
+        File latest = OfflineMeasurementStore.latest(this);
+        if (latest == null) {
+            offlineResultText.setText("尚无离线测量文件");
+            return;
+        }
+        offlineResultText.setText("最近文件：" + latest.getName()
+                + "\n大小：" + latest.length() + " 字节");
+    }
+
+    private void copyLatestOfflineMeasurement() {
+        File latest = OfflineMeasurementStore.latest(this);
+        if (latest == null) {
+            toast("尚无离线测量文件");
+            return;
+        }
+        try {
+            String content = OfflineMeasurementStore.read(latest);
+            ClipboardManager manager = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+            if (manager != null) {
+                manager.setPrimaryClip(ClipData.newPlainText("Offline measurement JSON", content));
+                toast("离线 JSON 已复制");
+            }
+        } catch (Exception exception) {
+            toast("读取离线文件失败");
+        }
+    }
+
+    private void shareLatestOfflineMeasurement() {
+        File latest = OfflineMeasurementStore.latest(this);
+        if (latest == null) {
+            toast("尚无离线测量文件");
+            return;
         }
         Intent share = new Intent(Intent.ACTION_SEND);
         share.setType("application/json");
-        share.putExtra(Intent.EXTRA_TEXT, json);
-        startActivity(Intent.createChooser(share, "导出上报 JSON"));
-    }
-
-    private void runJmaTest() {
-        JmaTestResult result = SensorForegroundService.runJmaSelfTest(this);
-        new AlertDialog.Builder(this)
-                .setTitle("JMA 测试结果")
-                .setMessage(String.format(Locale.US,
-                        "合成 60 Hz 正弦振动测试\n样本数：%d\nPGA：%.3f Gal\nPGV：%.3f cm/s\nJMA 计测震度：%.1f\n标签：%s",
-                        result.sampleCount, result.pga, result.pgv, result.intensity,
-                        jmaLabel(result.intensity)))
-                .setPositiveButton("复制结果", (dialog, which) -> {
-                    ClipboardManager manager = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
-                    if (manager != null) {
-                        manager.setPrimaryClip(ClipData.newPlainText(
-                                "JMA test", String.format(Locale.US,
-                                        "intensity=%.1f,pga=%.3f,pgv=%.3f,samples=%d",
-                                        result.intensity, result.pga, result.pgv, result.sampleCount)));
-                    }
-                })
-                .setNegativeButton("关闭", null)
-                .show();
-    }
-
-    private void testUpload() {
-        boolean sent = SensorForegroundService.sendTestUpload();
-        toast(sent ? "测试 JSON 已发送" : "发送失败：服务未连接或没有样本");
+        share.putExtra(Intent.EXTRA_STREAM, OfflineMeasurementStore.uriFor(latest));
+        share.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        try {
+            startActivity(Intent.createChooser(share, "分享离线测量 JSON"));
+        } catch (RuntimeException exception) {
+            toast("无法打开分享面板");
+        }
     }
 
     private void exportDiagnostics(String format) {
@@ -569,6 +650,11 @@ public final class MainActivity extends Activity {
     }
 
     private void showCalibrationDialog() {
+        ServiceState serviceBeforeCalibration = SensorForegroundService.getServiceState();
+        boolean startedCalibrationService = !serviceBeforeCalibration.running;
+        if (startedCalibrationService) {
+            SensorForegroundService.startCalibration(this);
+        }
         CalibrationView calibrationView = new CalibrationView(this);
         AlertDialog dialog = new AlertDialog.Builder(this)
                 .setTitle("传感器校准")
@@ -598,7 +684,12 @@ public final class MainActivity extends Activity {
             }
         };
         dialog.setOnShowListener(ignored -> handler.post(updater));
-        dialog.setOnDismissListener(ignored -> handler.removeCallbacks(updater));
+        dialog.setOnDismissListener(ignored -> {
+            handler.removeCallbacks(updater);
+            if (startedCalibrationService) {
+                SensorForegroundService.stopCalibration(this);
+            }
+        });
         dialog.show();
     }
 
@@ -639,24 +730,29 @@ public final class MainActivity extends Activity {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
         if (requestCode == REQUEST_LOCATION) {
             if (hasLocationPermission()) {
-                requestNotificationPermissionIfNeeded();
-                if (Build.VERSION.SDK_INT < 33 || checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
-                        == PackageManager.PERMISSION_GRANTED) {
-                    if (pendingStart) {
-                        SensorForegroundService.startMeasurement(this);
-                        pendingStart = false;
+                if (pendingLocationRefresh) {
+                    pendingLocationRefresh = false;
+                    SensorForegroundService.refreshLocation(this);
+                }
+                if (pendingStart || pendingOfflineStart) {
+                    requestNotificationPermissionIfNeeded();
+                    if (hasRequiredPermissions()) {
+                        startPendingMeasurement();
                     }
                 }
             } else {
                 pendingStart = false;
+                pendingOfflineStart = false;
+                pendingLocationRefresh = false;
                 toast("需要定位权限才能继续");
             }
-        } else if (requestCode == REQUEST_NOTIFICATIONS && pendingStart) {
+        } else if (requestCode == REQUEST_NOTIFICATIONS
+                && (pendingStart || pendingOfflineStart)) {
             if (hasRequiredPermissions()) {
-                SensorForegroundService.startMeasurement(this);
-                pendingStart = false;
+                startPendingMeasurement();
             } else {
                 pendingStart = false;
+                pendingOfflineStart = false;
                 toast("需要通知权限才能显示前台服务状态");
             }
         }

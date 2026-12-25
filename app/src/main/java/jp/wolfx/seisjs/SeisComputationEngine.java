@@ -185,22 +185,6 @@ public final class SeisComputationEngine {
                 lastJmaRawIntensity);
     }
 
-    public synchronized JmaTestResult runJmaSelfTest() {
-        SeisComputationEngine test = new SeisComputationEngine();
-        long timestamp = 1_000_000_000L;
-        int samples = 3600;
-        for (int i = 0; i < samples; i++) {
-            double time = i / 60.0;
-            double acceleration = 80.0 * Math.sin(2.0 * Math.PI * 2.0 * time);
-            test.addSample(new SensorSample(
-                    timestamp + i * 16_666_667L,
-                    acceleration, acceleration * 0.6, acceleration * 0.3,
-                    0.0, 0.0, 9.8));
-        }
-        SeisMetrics result = test.getCurrent();
-        return new JmaTestResult(result.jmaIntensity, result.pga, result.pgv, samples);
-    }
-
     private void appendRecent(double x, double y, double z) {
         if (recentX.length != JMA_MAX_SAMPLES) {
             recentX = new double[JMA_MAX_SAMPLES];

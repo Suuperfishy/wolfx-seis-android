@@ -6,7 +6,7 @@ public final class StationSettings {
     public final boolean hasManualLocation;
     public final double manualLatitude;
     public final double manualLongitude;
-    public final boolean autoRestore;
+    public final boolean autoStartOnOpen;
     public final String uuid;
     public final String uuidTail;
     public final String region;
@@ -18,7 +18,7 @@ public final class StationSettings {
             boolean hasManualLocation,
             double manualLatitude,
             double manualLongitude,
-            boolean autoRestore,
+            boolean autoStartOnOpen,
             String uuid,
             String region,
             int version) {
@@ -27,7 +27,7 @@ public final class StationSettings {
         this.hasManualLocation = hasManualLocation;
         this.manualLatitude = manualLatitude;
         this.manualLongitude = manualLongitude;
-        this.autoRestore = autoRestore;
+        this.autoStartOnOpen = autoStartOnOpen;
         this.uuid = uuid == null ? "" : uuid;
         int separator = this.uuid.lastIndexOf('-');
         this.uuidTail = separator >= 0 ? this.uuid.substring(separator + 1) : this.uuid;
