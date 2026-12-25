@@ -55,7 +55,7 @@ public final class SensorForegroundService extends Service implements SensorEven
     private static final int NOTIFICATION_ID = 1201;
     private static final String CHANNEL_ID = "seis_measurement";
     private static final double GRAVITY_TIME_CONSTANT_SECONDS = 0.5;
-    private static final float BROWSER_SENSOR_QUANTUM_MPS2 = 0.1f;
+    private static final float BROWSER_SENSOR_QUANTUM_MPS2 = 0.05f;
     private static final long SENSOR_STALE_TIMEOUT_MS = 3000L;
     private static final String UPLOAD_URL = "wss://seisjs.wolfx.jp/seis_push";
     private static final String USER_AGENT =
