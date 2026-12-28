@@ -43,6 +43,7 @@ public final class MainActivity extends Activity {
     public static final String PREF_MANUAL_LATITUDE = "manual_latitude";
     public static final String PREF_MANUAL_LONGITUDE = "manual_longitude";
     public static final String PREF_AUTO_START_ON_OPEN = "auto_start_on_open";
+    public static final String PREF_MAX_RECONNECT_ATTEMPTS = "max_reconnect_attempts";
 
     private static final int REQUEST_LOCATION = 1001;
     private static final int REQUEST_NOTIFICATIONS = 1002;
@@ -227,6 +228,8 @@ public final class MainActivity extends Activity {
         settings.addView(calibration, params(-1, 0, 0, 4, 0, 4));
         Button battery = actionButton("电池优化设置", view -> openBatterySettings());
         settings.addView(battery, params(-1, 0, 0, 4, 0, 4));
+        Button reconnect = actionButton("断线重连设置", view -> showReconnectSettingsDialog());
+        settings.addView(reconnect, params(-1, 0, 0, 4, 0, 4));
 
         LinearLayout settingsOuter = new LinearLayout(this);
         settingsOuter.setOrientation(LinearLayout.VERTICAL);
@@ -700,6 +703,40 @@ public final class MainActivity extends Activity {
             manager.setPrimaryClip(ClipData.newPlainText("UUID", settings.uuid));
             toast("UUID 已复制");
         }
+    }
+
+    private void showReconnectSettingsDialog() {
+        int current = getSharedPreferences(PREFERENCES, MODE_PRIVATE)
+                .getInt(PREF_MAX_RECONNECT_ATTEMPTS, 0);
+        EditText input = new EditText(this);
+        input.setSingleLine(true);
+        input.setInputType(InputType.TYPE_CLASS_NUMBER);
+        input.setHint("0 表示无限次");
+        input.setText(String.valueOf(current));
+        input.setSelectAllOnFocus(true);
+        new AlertDialog.Builder(this)
+                .setTitle("断线重连设置")
+                .setMessage("重连间隔：5 秒、10 秒、20 秒、30 秒、60 秒，之后保持 60 秒。\n最大重连次数设置为 0 表示无限次。")
+                .setView(input)
+                .setPositiveButton("保存", (dialog, which) -> {
+                    try {
+                        int attempts = Integer.parseInt(input.getText().toString().trim());
+                        if (attempts < 0) {
+                            throw new NumberFormatException();
+                        }
+                        getSharedPreferences(PREFERENCES, MODE_PRIVATE)
+                                .edit()
+                                .putInt(PREF_MAX_RECONNECT_ATTEMPTS, attempts)
+                                .apply();
+                        toast(attempts == 0
+                                ? "最大重连次数：无限次"
+                                : "最大重连次数：" + attempts);
+                    } catch (NumberFormatException exception) {
+                        toast("请输入不小于 0 的整数");
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
     }
 
     private void maybeRequestBatteryExemption() {

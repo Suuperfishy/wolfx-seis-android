@@ -303,12 +303,25 @@ public final class SensorForegroundService extends Service implements SensorEven
 
     public static String getDiagnosticsJson() {
         SensorForegroundService service = current;
-        return service == null ? "{\"error\":\"service is not running\"}" : service.diagnosticRecorder.toJson();
+        return service == null ? "{\"error\":\"service is not running\"}" : service.diagnosticsJson();
     }
 
     public static String getDiagnosticsCsv() {
         SensorForegroundService service = current;
         return service == null ? "error,service is not running\n" : service.diagnosticRecorder.toCsv();
+    }
+
+    private String diagnosticsJson() {
+        try {
+            JSONObject root = new JSONObject(diagnosticRecorder.toJson());
+            root.put("websocket", websocketClient == null
+                    ? JSONObject.NULL : new JSONObject(websocketClient.getDiagnosticsJson()));
+            root.put("connectionState", connectionState);
+            root.put("connectionError", lastError);
+            return root.toString(2);
+        } catch (Exception exception) {
+            return "{\"error\":" + JSONObject.quote(exception.toString()) + "}";
+        }
     }
 
     public static int getDiagnosticsSampleCount() {
@@ -464,7 +477,7 @@ public final class SensorForegroundService extends Service implements SensorEven
             wakeLock.setReferenceCounted(false);
             wakeLock.acquire();
         }
-        websocketClient = new NativeWebSocketClient(new NativeWebSocketClient.Listener() {
+        websocketClient = new NativeWebSocketClient(this, new NativeWebSocketClient.Listener() {
             @Override
             public void onStateChanged(String state) {
                 connectionState = state;

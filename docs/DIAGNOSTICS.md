@@ -30,6 +30,8 @@
 - `jma.thresholdAmplitudeGal`
 - `jma.rawIntensity`
 
+诊断 JSON 根对象还包含 `websocket`，记录连接状态、关闭码与 reason、失败响应码、重连次数、发送次数、payload 字节数、发送队列字节数和最近连接事件。
+
 ## 使用方式
 
 诊断数据适合用于：
